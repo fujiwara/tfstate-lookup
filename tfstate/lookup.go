@@ -1,6 +1,7 @@
 package tfstate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -149,20 +150,32 @@ func Read(ctx context.Context, src io.Reader) (*TFState, error) {
 
 // ReadWithWorkspace reads a tfstate from io.Reader with workspace
 func ReadWithWorkspace(ctx context.Context, src io.Reader, ws string) (*TFState, error) {
+	b, err := io.ReadAll(src)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read tfstate: %w", err)
+	}
+	return parse(ctx, b, ws)
+}
+
+// parse parses a tfstate. When the tfstate points to a remote backend,
+// it fetches the remote state and parses that instead.
+func parse(ctx context.Context, b []byte, ws string) (*TFState, error) {
 	if ws == "" {
 		ws = defaultWorkspace
 	}
 	var s TFState
-	if err := json.NewDecoder(src).Decode(&s.state); err != nil {
+	// Decode the first JSON value only, and ignore the rest of the input.
+	if err := json.NewDecoder(bytes.NewReader(b)).Decode(&s.state); err != nil {
 		return nil, fmt.Errorf("invalid json: %w", err)
 	}
 	if s.state.Backend != nil {
-		remote, err := readRemoteState(ctx, s.state.Backend, ws)
+		remote, err := fetch(ctx, func(ctx context.Context) (io.ReadCloser, error) {
+			return readRemoteState(ctx, s.state.Backend, ws)
+		}, fetchMaxAttempts)
 		if err != nil {
 			return nil, err
 		}
-		defer remote.Close()
-		return Read(ctx, remote)
+		return parse(ctx, remote, defaultWorkspace)
 	}
 	if s.state.Version != StateVersion {
 		return nil, fmt.Errorf("unsupported state version %d", s.state.Version)
@@ -221,44 +234,56 @@ func ReadURL(ctx context.Context, loc string, opts ...ReadURLOption) (*TFState, 
 		return nil, err
 	}
 
-	var src io.ReadCloser
+	var open opener
+	maxAttempts := fetchMaxAttempts
 	switch u.Scheme {
 	case "http", "https":
-		src, err = readHTTP(ctx, u.String())
+		open = func(ctx context.Context) (io.ReadCloser, error) {
+			return readHTTP(ctx, u.String())
+		}
 	case "s3":
 		cfg := newReadURLConfig()
 		for _, opt := range opts {
 			opt.applyReadURLConfig(cfg)
 		}
 		key := strings.TrimPrefix(u.Path, "/")
-		src, err = readS3(ctx, u.Host, key, S3Option{Endpoint: cfg.s3Endpoint})
+		open = func(ctx context.Context) (io.ReadCloser, error) {
+			return readS3(ctx, u.Host, key, S3Option{Endpoint: cfg.s3Endpoint})
+		}
 	case "gs":
 		key := strings.TrimPrefix(u.Path, "/")
-		src, err = readGCS(ctx, u.Host, key, "", os.Getenv("GOOGLE_ENCRYPTION_KEY"))
+		open = func(ctx context.Context) (io.ReadCloser, error) {
+			return readGCS(ctx, u.Host, key, "", os.Getenv("GOOGLE_ENCRYPTION_KEY"))
+		}
 	case "azurerm":
 		split := strings.SplitN(u.Path, "/", 4)
-
 		if len(split) < 4 {
-			err = fmt.Errorf("invalid azurerm url: %s", u.String())
-			break
+			return nil, fmt.Errorf("failed to read tfstate from %s: invalid azurerm url: %s", u.String(), u.String())
 		}
-
-		src, err = readAzureRM(ctx, u.Host, split[1], split[2], split[3], azureRMOption{subscriptionID: u.User.Username()})
+		open = func(ctx context.Context) (io.ReadCloser, error) {
+			return readAzureRM(ctx, u.Host, split[1], split[2], split[3], azureRMOption{subscriptionID: u.User.Username()})
+		}
 	case "file":
-		src, err = os.Open(u.Path)
+		// A read error of a local file is not transient.
+		maxAttempts = 1
+		open = func(context.Context) (io.ReadCloser, error) {
+			return os.Open(u.Path)
+		}
 	case "remote":
 		split := strings.Split(u.Path, "/")
-		src, err = readTFE(ctx, u.Host, split[1], split[2], os.Getenv("TFE_TOKEN"))
+		open = func(ctx context.Context) (io.ReadCloser, error) {
+			return readTFE(ctx, u.Host, split[1], split[2], os.Getenv("TFE_TOKEN"))
+		}
 	case "":
 		return ReadFile(ctx, u.Path)
 	default:
-		err = fmt.Errorf("URL scheme %s is not supported", u.Scheme)
+		return nil, fmt.Errorf("failed to read tfstate from %s: URL scheme %s is not supported", u.String(), u.Scheme)
 	}
+	b, err := fetch(ctx, open, maxAttempts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read tfstate from %s: %w", u.String(), err)
 	}
-	defer src.Close()
-	return Read(ctx, src)
+	return parse(ctx, b, defaultWorkspace)
 }
 
 // DiscardScannedState drops anything that has already been scanned
