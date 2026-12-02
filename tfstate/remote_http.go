@@ -2,6 +2,7 @@ package tfstate
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 )
@@ -21,6 +22,10 @@ func readHTTPWithRequest(ctx context.Context, req *http.Request) (io.ReadCloser,
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("unexpected status: %s", resp.Status)
 	}
 	return resp.Body, nil
 }
