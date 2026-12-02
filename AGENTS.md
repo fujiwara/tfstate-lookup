@@ -36,7 +36,7 @@ tfstate/
 ├── lookup.go               # Main TFState, Object types and Read/ReadURL functions
 ├── funcs.go                # Template FuncMap for tfstate lookups
 ├── jsonnet.go              # Jsonnet native functions
-├── remote.go               # Remote backend dispatch
+├── remote.go               # Remote backend dispatch, fetch (read the whole body with retries)
 ├── remote_http.go          # HTTP backend (always available)
 ├── remote_s3.go            # S3 backend (build tag: !no_s3)
 ├── remote_s3_stub.go       # S3 stub when excluded (build tag: no_s3)

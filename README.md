@@ -221,6 +221,8 @@ Binary size comparison (example):
   - `azurerm://{resource_group_name}/{storage_account_name}/{container_name}/{blob_name}`
   - `azurerm://{subscription_id}@{resource_group_name}/{storage_account_name}/{container_name}/{blob_name}`
 
+When reading the body of a remote tfstate fails (e.g. the connection is reset), tfstate-lookup fetches it again, up to 3 times in total. This also applies to a remote backend referenced by a local tfstate.
+
 ### S3 endpoint URL support
 
 You can specify the S3 endpoint URL with `-s3-endpoint-url` option. `AWS_ENDPOINT_URL_S3` environment variable is also supported.
