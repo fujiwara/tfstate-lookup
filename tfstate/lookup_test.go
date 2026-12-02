@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/fujiwara/tfstate-lookup/tfstate"
@@ -253,6 +254,31 @@ func TestLookupHTTPURL(t *testing.T) {
 		t.Error(err)
 	}
 	testLookupState(t, state)
+}
+
+func TestLookupHTTPURLStatus(t *testing.T) {
+	// The body is a valid tfstate, to make sure that the status is checked.
+	body, err := os.ReadFile("test/terraform.tfstate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []int{http.StatusNotFound, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+				w.Write(body)
+			}))
+			defer ts.Close()
+			_, err := tfstate.ReadURL(t.Context(), ts.URL+"/terraform.tfstate")
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			want := fmt.Sprintf("unexpected status: %d %s", status, http.StatusText(status))
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("unexpected error: %v, want to contain %q", err, want)
+			}
+		})
+	}
 }
 
 func TestList(t *testing.T) {
