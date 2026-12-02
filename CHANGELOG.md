@@ -1,5 +1,11 @@
 # Changelog
 
+## [v1.12.3](https://github.com/fujiwara/tfstate-lookup/compare/v1.12.2...v1.12.3) - 2026-12-02
+
+- Retry reading the body of a remote tfstate by @fujiwara in https://github.com/fujiwara/tfstate-lookup/pull/363
+- Check the HTTP status of a tfstate response by @fujiwara in https://github.com/fujiwara/tfstate-lookup/pull/365
+- Bump dependencies by @fujiwara in https://github.com/fujiwara/tfstate-lookup/pull/366
+
 ## [v1.12.2](https://github.com/fujiwara/tfstate-lookup/compare/v1.12.1...v1.12.2) - 2026-10-30
 
 - Bump golang.org/x/net from 0.53.0 to 0.55.0 by @dependabot[bot] in https://github.com/fujiwara/tfstate-lookup/pull/343
