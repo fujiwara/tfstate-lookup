@@ -1,5 +1,11 @@
 # Changelog
 
+## [v1.13.0](https://github.com/fujiwara/tfstate-lookup/compare/v1.12.3...v1.13.0) - 2026-12-20
+
+- remote: discover the tfe.v2 API path via service discovery by @fujiwara in https://github.com/fujiwara/tfstate-lookup/pull/369
+- remote: discover the tfe.v2 API path via service discovery by @skooNI in https://github.com/fujiwara/tfstate-lookup/pull/368
+- Bump github.com/klauspost/compress from 1.19.2 to 1.20.2 by @dependabot[bot] in https://github.com/fujiwara/tfstate-lookup/pull/367
+
 ## [v1.12.3](https://github.com/fujiwara/tfstate-lookup/compare/v1.12.2...v1.12.3) - 2026-12-02
 
 - Retry reading the body of a remote tfstate by @fujiwara in https://github.com/fujiwara/tfstate-lookup/pull/363
