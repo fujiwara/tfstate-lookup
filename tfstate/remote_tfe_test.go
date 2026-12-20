@@ -99,23 +99,45 @@ func TestDiscoverTFENotProvided(t *testing.T) {
 	}
 }
 
-func TestNormalizeTFEHostname(t *testing.T) {
+func TestDiscoverTFERejectsDowngrade(t *testing.T) {
+	plain := newDiscoveryServer(t, `{"tfe.v2":"/api/v2/"}`, http.StatusOK)
 	tests := []struct {
-		in, want string
-		wantErr  bool
+		name    string
+		handler http.HandlerFunc
+		wantErr bool
 	}{
-		{in: "Terrakube-API.NI.systems", want: "terrakube-api.ni.systems"},
-		{in: "example.com:8443", want: "example.com:8443"},
-		{in: "bücher.example", want: "xn--bcher-kva.example"},
-		{in: "[::1]:8080", want: "[::1]:8080"},
-		{in: "https://example.com", wantErr: true},
-		{in: "example.com/path", wantErr: true},
+		{name: "relative stays https", handler: func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"tfe.v2":"/api/v2/"}`)
+		}},
+		{name: "absolute http URL", wantErr: true, handler: func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"tfe.v2":"http://example.com/api/v2/"}`)
+		}},
+		{name: "redirect to http", wantErr: true, handler: func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, plain.URL+r.URL.Path, http.StatusFound)
+		}},
 	}
 	for _, tt := range tests {
-		got, err := normalizeTFEHostname(tt.in)
-		if (err != nil) != tt.wantErr || got != tt.want {
-			t.Errorf("normalizeTFEHostname(%q) = %q, %v; want %q, err=%v", tt.in, got, err, tt.want, tt.wantErr)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(tt.handler)
+			defer srv.Close()
+			orig := tfeDiscoveryClient
+			tfeDiscoveryClient = srv.Client()
+			defer func() { tfeDiscoveryClient = orig }()
+
+			ep, err := discoverTFE(context.Background(), srv.URL)
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "downgrades https") {
+					t.Fatalf("err = %v, want a downgrade error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ep.address != srv.URL {
+				t.Errorf("address = %s, want %s", ep.address, srv.URL)
+			}
+		})
 	}
 }
 

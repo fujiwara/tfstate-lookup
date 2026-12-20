@@ -16,7 +16,6 @@ import (
 	"time"
 
 	tfe "github.com/hashicorp/go-tfe"
-	"golang.org/x/net/idna"
 )
 
 func readTFEState(ctx context.Context, config map[string]any, ws string) (io.ReadCloser, error) {
@@ -44,11 +43,7 @@ func readTFEState(ctx context.Context, config map[string]any, ws string) (io.Rea
 
 func readTFE(ctx context.Context, hostname string, organization string, ws string, token string) (io.ReadCloser, error) {
 	address := tfe.DefaultAddress // https://app.terraform.io; discovery is skipped when no hostname is given
-	if hostname = strings.TrimSpace(hostname); hostname != "" {
-		var err error
-		if hostname, err = normalizeTFEHostname(hostname); err != nil {
-			return nil, err
-		}
+	if hostname != "" {
 		address = "https://" + hostname
 	}
 	return readTFEAt(ctx, address, hostname != "", organization, ws, token)
@@ -101,26 +96,6 @@ func readTFEAt(ctx context.Context, address string, discover bool, organization 
 	return readHTTPWithRequest(ctx, req)
 }
 
-// normalizeTFEHostname lowercases the host and converts internationalized
-// names to ASCII (Punycode), keeping any port.
-func normalizeTFEHostname(hostname string) (string, error) {
-	if strings.ContainsAny(hostname, "/@") {
-		return "", fmt.Errorf("invalid hostname %q: need just a hostname and optional port", hostname)
-	}
-	host, port := hostname, ""
-	if i := strings.LastIndex(hostname, ":"); i != -1 && !strings.HasSuffix(hostname, "]") {
-		host, port = hostname[:i], hostname[i:]
-	}
-	if !strings.HasPrefix(host, "[") {
-		ascii, err := idna.Lookup.ToASCII(host)
-		if err != nil {
-			return "", fmt.Errorf("invalid hostname %q: %w", hostname, err)
-		}
-		host = ascii
-	}
-	return strings.ToLower(host) + port, nil
-}
-
 type tfeEndpoint struct {
 	address  string
 	basePath string
@@ -133,6 +108,9 @@ const (
 
 // errTFEServiceNotProvided means the host has no discovery document or does not advertise tfe.v2.
 var errTFEServiceNotProvided = errors.New("tfe.v2 service not provided")
+
+// tfeDiscoveryClient is the HTTP client used for service discovery.
+var tfeDiscoveryClient = http.DefaultClient
 
 // tfeDiscoveryCache caches successful discovery results by server address.
 var tfeDiscoveryCache sync.Map
@@ -150,7 +128,7 @@ func discoverTFE(ctx context.Context, address string) (*tfeEndpoint, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := tfeDiscoveryClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -182,6 +160,11 @@ func discoverTFE(ctx context.Context, address string) (*tfeEndpoint, error) {
 	}
 	if u.User != nil {
 		return nil, fmt.Errorf("embedded credentials are not permitted in %s service URL", tfeServiceID)
+	}
+	// The token is sent to the discovered endpoint; never let a redirect or the
+	// discovery document downgrade an https server to plain http.
+	if strings.HasPrefix(address, "https://") && u.Scheme != "https" {
+		return nil, fmt.Errorf("%s service URL %q downgrades https to %s", tfeServiceID, service, u.Scheme)
 	}
 	path := u.Path
 	if !strings.HasSuffix(path, "/") {

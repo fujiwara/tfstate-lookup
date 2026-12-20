@@ -217,6 +217,7 @@ Binary size comparison (example):
 - Terraform Cloud `remote://app.terraform.io/{organization}/{workspaces}`
   - `TFE_TOKEN` environment variable is required.
   - The API path is resolved via service discovery (`/.well-known/terraform.json`, `tfe.v2`), so Terraform-compatible servers such as Terrakube (`/remote/tfe/v2/`) work. Falls back to `/api/v2/` if discovery fails.
+  - A discovered endpoint that would downgrade `https` to `http` is rejected.
 - Google Cloud Storage `gs://{bucket}/{key}`
 - Azure Blog Storage
   - `azurerm://{resource_group_name}/{storage_account_name}/{container_name}/{blob_name}`
