@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/fujiwara/tfstate-lookup/opentofu"
 	"github.com/itchyny/gojq"
 )
 
@@ -93,6 +94,9 @@ type tfstate struct {
 	TerraformVersion string         `json:"terraform_version"`
 	Serial           int            `json:"serial"`
 	Lineage          string         `json:"lineage"`
+
+	// OpenTofuEncryptionVersion is set when the state is encrypted by OpenTofu.
+	OpenTofuEncryptionVersion string `json:"encryption_version,omitempty"`
 }
 
 func outputValue(v any) any {
@@ -144,22 +148,23 @@ func Empty() *TFState {
 }
 
 // Read reads a tfstate from io.Reader
-func Read(ctx context.Context, src io.Reader) (*TFState, error) {
-	return ReadWithWorkspace(ctx, src, defaultWorkspace)
+func Read(ctx context.Context, src io.Reader, opts ...Option) (*TFState, error) {
+	return ReadWithWorkspace(ctx, src, defaultWorkspace, opts...)
 }
 
 // ReadWithWorkspace reads a tfstate from io.Reader with workspace
-func ReadWithWorkspace(ctx context.Context, src io.Reader, ws string) (*TFState, error) {
+func ReadWithWorkspace(ctx context.Context, src io.Reader, ws string, opts ...Option) (*TFState, error) {
 	b, err := io.ReadAll(src)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read tfstate: %w", err)
 	}
-	return parse(ctx, b, ws)
+	return parse(ctx, b, ws, newReadURLConfig(opts...))
 }
 
 // parse parses a tfstate. When the tfstate points to a remote backend,
 // it fetches the remote state and parses that instead.
-func parse(ctx context.Context, b []byte, ws string) (*TFState, error) {
+// A state encrypted by OpenTofu is decrypted before parsing.
+func parse(ctx context.Context, b []byte, ws string, cfg *readURLConfig) (*TFState, error) {
 	if ws == "" {
 		ws = defaultWorkspace
 	}
@@ -175,7 +180,17 @@ func parse(ctx context.Context, b []byte, ws string) (*TFState, error) {
 		if err != nil {
 			return nil, err
 		}
-		return parse(ctx, remote, defaultWorkspace)
+		return parse(ctx, remote, defaultWorkspace, cfg)
+	}
+	if s.state.OpenTofuEncryptionVersion != "" {
+		plain, err := opentofu.DecryptState(ctx, b, cfg.openTofuEncryption)
+		if err != nil {
+			return nil, err
+		}
+		s = TFState{}
+		if err := json.NewDecoder(bytes.NewReader(plain)).Decode(&s.state); err != nil {
+			return nil, fmt.Errorf("invalid json: %w", err)
+		}
 	}
 	if s.state.Version != StateVersion {
 		return nil, fmt.Errorf("unsupported state version %d", s.state.Version)
@@ -185,7 +200,7 @@ func parse(ctx context.Context, b []byte, ws string) (*TFState, error) {
 
 // ReadFile reads terraform.tfstate from the file
 // (Firstly, a workspace reads TF_WORKSPACE environment variable. if it doesn't exist, it reads from environment file in the same directory)
-func ReadFile(ctx context.Context, file string) (*TFState, error) {
+func ReadFile(ctx context.Context, file string, opts ...Option) (*TFState, error) {
 	ws := func() string {
 		if env := os.Getenv("TF_WORKSPACE"); env != "" {
 			return env
@@ -199,23 +214,48 @@ func ReadFile(ctx context.Context, file string) (*TFState, error) {
 		return nil, fmt.Errorf("failed to read tfstate from %s: %w", file, err)
 	}
 	defer f.Close()
-	return ReadWithWorkspace(ctx, f, ws)
+	return ReadWithWorkspace(ctx, f, ws, opts...)
 }
 
-// readURLConfig holds internal configuration for ReadURL
+// readURLConfig holds internal configuration for reading a tfstate
 type readURLConfig struct {
 	s3Endpoint string
+	// openTofuEncryption is nil unless WithOpenTofuEncryption is given; the
+	// opentofu package then falls back to the environment variable.
+	openTofuEncryption *opentofu.EncryptionConfig
 }
 
-func newReadURLConfig() *readURLConfig {
-	return &readURLConfig{
+func newReadURLConfig(opts ...Option) *readURLConfig {
+	cfg := &readURLConfig{
 		s3Endpoint: os.Getenv(S3EndpointEnvKey),
 	}
+	for _, opt := range opts {
+		opt.applyReadURLConfig(cfg)
+	}
+	return cfg
 }
 
 // ReadURLOption is an interface for options passed to ReadURL
 type ReadURLOption interface {
 	applyReadURLConfig(*readURLConfig)
+}
+
+// Option is an option for Read, ReadWithWorkspace, ReadFile and ReadURL.
+type Option = ReadURLOption
+
+type openTofuEncryptionOption struct {
+	cfg opentofu.EncryptionConfig
+}
+
+func (o openTofuEncryptionOption) applyReadURLConfig(c *readURLConfig) {
+	c.openTofuEncryption = &o.cfg
+}
+
+// WithOpenTofuEncryption specifies how to decrypt a state encrypted by
+// OpenTofu's state encryption. Without this option, the configuration is read
+// from the environment variable TFSTATE_LOOKUP_OPENTOFU_ENCRYPTION.
+func WithOpenTofuEncryption(cfg opentofu.EncryptionConfig) Option {
+	return openTofuEncryptionOption{cfg: cfg}
 }
 
 // S3EndpointOption specifies the S3 endpoint URL
@@ -234,6 +274,7 @@ func ReadURL(ctx context.Context, loc string, opts ...ReadURLOption) (*TFState, 
 		return nil, err
 	}
 
+	cfg := newReadURLConfig(opts...)
 	var open opener
 	maxAttempts := fetchMaxAttempts
 	switch u.Scheme {
@@ -242,10 +283,6 @@ func ReadURL(ctx context.Context, loc string, opts ...ReadURLOption) (*TFState, 
 			return readHTTP(ctx, u.String())
 		}
 	case "s3":
-		cfg := newReadURLConfig()
-		for _, opt := range opts {
-			opt.applyReadURLConfig(cfg)
-		}
 		key := strings.TrimPrefix(u.Path, "/")
 		open = func(ctx context.Context) (io.ReadCloser, error) {
 			return readS3(ctx, u.Host, key, S3Option{Endpoint: cfg.s3Endpoint})
@@ -275,7 +312,7 @@ func ReadURL(ctx context.Context, loc string, opts ...ReadURLOption) (*TFState, 
 			return readTFE(ctx, u.Host, split[1], split[2], os.Getenv("TFE_TOKEN"))
 		}
 	case "":
-		return ReadFile(ctx, u.Path)
+		return ReadFile(ctx, u.Path, opts...)
 	default:
 		return nil, fmt.Errorf("failed to read tfstate from %s: URL scheme %s is not supported", u.String(), u.Scheme)
 	}
@@ -283,7 +320,7 @@ func ReadURL(ctx context.Context, loc string, opts ...ReadURLOption) (*TFState, 
 	if err != nil {
 		return nil, fmt.Errorf("failed to read tfstate from %s: %w", u.String(), err)
 	}
-	return parse(ctx, b, defaultWorkspace)
+	return parse(ctx, b, defaultWorkspace, cfg)
 }
 
 // DiscardScannedState drops anything that has already been scanned

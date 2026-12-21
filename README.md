@@ -20,6 +20,8 @@ Usage of tfstate-lookup:
         dump all resources
   -i    interactive mode
   -j    run jid after selecting an item
+  -opentofu-encryption string
+        OpenTofu state encryption config (JSON). default: $TFSTATE_LOOKUP_OPENTOFU_ENCRYPTION
   -s string
         tfstate file path or URL (default "terraform.tfstate")
   -s3-endpoint-url string
@@ -193,8 +195,8 @@ func main() {
 When using tfstate-lookup as a library, you can reduce the binary size by excluding unused backends with build tags.
 
 Available build tags:
-- `no_s3` - Exclude AWS S3 backend
-- `no_gcs` - Exclude Google Cloud Storage backend
+- `no_s3` - Exclude AWS S3 backend (and the `aws_kms` key provider for OpenTofu state encryption)
+- `no_gcs` - Exclude Google Cloud Storage backend (and the `gcp_kms` key provider for OpenTofu state encryption)
 - `no_azurerm` - Exclude Azure Blob Storage backend
 - `no_tfe` - Exclude Terraform Cloud/Enterprise backend
 
@@ -267,6 +269,92 @@ See [examples/azure](examples/azure) for more details.
 ### Terraform Workspace support
 
 You can specify the Terraform workspace with `TF_WORKSPACE` environment variable.
+
+## OpenTofu state encryption
+
+tfstate-lookup can read a state encrypted by [OpenTofu's state encryption](https://opentofu.org/docs/language/state/encryption/). An encrypted state is detected and decrypted automatically, wherever it is read from.
+
+This is an independent implementation of the decryption. It does not read the `encryption` block or `TF_ENCRYPTION` of OpenTofu, so the key providers have to be configured for tfstate-lookup as JSON.
+
+Supported:
+
+- Method: `aes_gcm` (without `aad`)
+- Key providers: `pbkdf2`, `aws_kms`, `gcp_kms`
+
+Not supported: chained key providers, `aad` of `aes_gcm`, and the `openbao`, `azure_vault` and `external` key providers / methods.
+
+### Configuration
+
+Set the JSON to the `TFSTATE_LOOKUP_OPENTOFU_ENCRYPTION` environment variable, or pass it to the `-opentofu-encryption` flag.
+
+```json
+{
+  "key_providers": {
+    "key_provider.pbkdf2.main": {
+      "passphrase_env": "TF_VAR_passphrase"
+    },
+    "key_provider.aws_kms.main": {
+      "kms_key_id": "alias/tfstate",
+      "region": "ap-northeast-1"
+    },
+    "key_provider.gcp_kms.main": {
+      "kms_encryption_key": "projects/my-project/locations/global/keyRings/my-ring/cryptoKeys/my-key"
+    }
+  }
+}
+```
+
+The keys of `key_providers` are the names of the key providers in the OpenTofu configuration, `key_provider.<type>.<name>`. If the key provider sets `encrypted_metadata_alias`, use the alias as the key and add `"type"` (`pbkdf2`, `aws_kms` or `gcp_kms`).
+
+| Key provider | Field | |
+|---|---|---|
+| `pbkdf2` | `passphrase_env` | Required. The name of the environment variable that holds the passphrase. The passphrase itself cannot be written in the JSON. |
+| `aws_kms` | `kms_key_id` | Optional for symmetric keys. |
+| `aws_kms` | `region` | Optional. Defaults to the region of `kms_key_id` if it is an ARN, or the region of the AWS SDK configuration. |
+| `gcp_kms` | `kms_encryption_key` | Required. |
+| `gcp_kms` | `additional_authenticated_data` | Required if it is set in the OpenTofu configuration. The same base64 value. |
+
+A state encrypted with `aws_kms` can be decrypted without any configuration if the KMS key is symmetric and the region is configured for the AWS SDK (e.g. `AWS_REGION`).
+
+```console
+$ export TFSTATE_LOOKUP_OPENTOFU_ENCRYPTION='{"key_providers":{"key_provider.pbkdf2.main":{"passphrase_env":"TF_VAR_passphrase"}}}'
+$ tfstate-lookup -s s3://mybucket/terraform.tfstate aws_vpc.main.id
+```
+
+### Go package
+
+Without any option, `tfstate.Read`, `tfstate.ReadFile` and `tfstate.ReadURL` use `TFSTATE_LOOKUP_OPENTOFU_ENCRYPTION`. To configure it in the code, pass `tfstate.WithOpenTofuEncryption`. `PassphraseFunc` lets you get the passphrase from anywhere, such as a secret manager.
+
+```go
+state, err := tfstate.ReadURL(ctx, "s3://mybucket/terraform.tfstate",
+    tfstate.WithOpenTofuEncryption(opentofu.EncryptionConfig{
+        PassphraseFunc: func(ctx context.Context, keyProvider string) (string, error) {
+            return getPassphrase(ctx, keyProvider)
+        },
+    }),
+)
+```
+
+The KMS endpoints can be changed, e.g. to test your code with an emulator.
+
+- `aws_kms`: Set the `AWS_ENDPOINT_URL_KMS` environment variable, as the AWS SDK supports.
+- `gcp_kms`: Set the options of the Cloud KMS client by `SetGCPKMSClientOptions`.
+
+```go
+cfg := opentofu.EncryptionConfig{
+    KeyProviders: map[string]opentofu.KeyProviderConfig{
+        "key_provider.gcp_kms.main": {KMSEncryptionKey: keyName},
+    },
+}
+cfg.SetGCPKMSClientOptions(
+    option.WithEndpoint("localhost:4588"),
+    option.WithoutAuthentication(),
+    option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+)
+state, err := tfstate.ReadURL(ctx, loc, tfstate.WithOpenTofuEncryption(cfg))
+```
+
+The [opentofu](opentofu) package can also be used alone to decrypt a state: `opentofu.DecryptState(ctx, encrypted, cfg)`.
 
 ## LICENSE
 
