@@ -1,5 +1,10 @@
 # Changelog
 
+## [v1.14.0](https://github.com/fujiwara/tfstate-lookup/compare/v1.13.0...v1.14.0) - 2026-12-21
+
+- Support states encrypted by OpenTofu state encryption by @fujiwara in https://github.com/fujiwara/tfstate-lookup/pull/371
+- Check out before setup-go in CI by @fujiwara in https://github.com/fujiwara/tfstate-lookup/pull/373
+
 ## [v1.13.0](https://github.com/fujiwara/tfstate-lookup/compare/v1.12.3...v1.13.0) - 2026-12-20
 
 - remote: discover the tfe.v2 API path via service discovery by @fujiwara in https://github.com/fujiwara/tfstate-lookup/pull/369
