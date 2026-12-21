@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fujiwara/tfstate-lookup/opentofu"
 	"github.com/fujiwara/tfstate-lookup/tfstate"
 	"github.com/manifoldco/promptui"
 	"github.com/mattn/go-isatty"
@@ -44,13 +45,14 @@ func _main() error {
 		}
 	}
 
-	var s3EndpointURL string
+	var s3EndpointURL, openTofuEncryption string
 	flag.StringVar(&stateLoc, "state", defaultStateFile, "tfstate file path or URL")
 	flag.StringVar(&stateLoc, "s", defaultStateFile, "tfstate file path or URL")
 	flag.BoolVar(&interactive, "i", false, "interactive mode")
 	flag.BoolVar(&runJid, "j", false, "run jid after selecting an item")
 	flag.BoolVar(&dump, "dump", false, "dump all resources")
 	flag.StringVar(&s3EndpointURL, "s3-endpoint-url", "", "S3 endpoint URL")
+	flag.StringVar(&openTofuEncryption, "opentofu-encryption", "", "OpenTofu state encryption config (JSON). default: $"+opentofu.EncryptionConfigEnvKey)
 	flag.DurationVar(&timeout, "timeout", 0, "timeout for reading tfstate")
 	flag.Parse()
 
@@ -64,6 +66,13 @@ func _main() error {
 	var opts []tfstate.ReadURLOption
 	if s3EndpointURL != "" {
 		opts = append(opts, tfstate.S3EndpointOption(s3EndpointURL))
+	}
+	if openTofuEncryption != "" {
+		cfg, err := opentofu.ParseEncryptionConfig(openTofuEncryption)
+		if err != nil {
+			return err
+		}
+		opts = append(opts, tfstate.WithOpenTofuEncryption(*cfg))
 	}
 	state, err := tfstate.ReadURL(ctx, stateLoc, opts...)
 	if err != nil {

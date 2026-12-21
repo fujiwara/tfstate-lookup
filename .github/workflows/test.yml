@@ -9,6 +9,16 @@ jobs:
           - "1.27"
     name: Build
     runs-on: ubuntu-latest
+    env:
+      # https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/versions.json
+      AWS_EMULATOR_VERSION: "1.0.1345"
+      AWS_EMULATOR_KEY_FINGERPRINT: 98BCF336A3BE53B734E967C52E5BF49BD940F624
+    services:
+      # Cloud KMS emulator for the gcp_kms key provider of OpenTofu state encryption
+      floci-gcp:
+        image: floci/floci-gcp@sha256:0c739d6decbd18119713e3945c313a1b5bb409ff8aa872a5c11162912e63a921 # 0.16.0
+        ports:
+          - 4588:4588
     steps:
       - name: setup versitygw
         run: |
@@ -43,10 +53,40 @@ jobs:
           AWS_EC2_METADATA_DISABLED: true
           AWS_ENDPOINT_URL_S3: http://localhost:9000
 
+      # AWS KMS emulator for the aws_kms key provider of OpenTofu state encryption
+      - name: Start AWS Emulator
+        run: |
+          base=https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS
+          deb="aws-emulator_${AWS_EMULATOR_VERSION}-1_amd64.deb"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$base/$deb"
+          curl -fsSLO "$base/$deb.sig"
+          curl -fsSLo aws-emulator-key.asc https://downloads.aws.com/keys/gpg/current.asc
+          export GNUPGHOME="$(mktemp -d)"
+          gpg --batch --quiet --import aws-emulator-key.asc
+          gpg --batch --status-fd 1 --verify "$deb.sig" "$deb" \
+            | grep -q "^\[GNUPG:\] VALIDSIG .* ${AWS_EMULATOR_KEY_FINGERPRINT}\$"
+          sudo apt-get install -y "./$deb"
+          aws-emulator -v
+          nohup aws-emulator --telemetry off --auth off > aws-emulator.log 2>&1 &
+          ca="$HOME/.aws/emulator/9297/ca.pem"
+          for _ in $(seq 1 30); do
+            if curl -fs --cacert "$ca" https://127.0.0.1:9297/__admin/health; then
+              echo "AWS_EMULATOR_CA_BUNDLE=$ca" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+          cat aws-emulator.log
+          exit 1
+
       - name: Build & Test
         run: |
           go test -race -v ./...
         env:
+          TFSTATE_LOOKUP_TEST_AWS_KMS_ENDPOINT: https://127.0.0.1:9297
+          TFSTATE_LOOKUP_TEST_AWS_KMS_CA_BUNDLE: ${{ env.AWS_EMULATOR_CA_BUNDLE }}
+          TFSTATE_LOOKUP_TEST_GCP_KMS_ENDPOINT: 127.0.0.1:4588
           AWS_ENDPOINT_URL_S3: http://localhost:9000
           AWS_ACCESS_KEY_ID: testuser # same as ROOT_ACCESS_KEY
           AWS_SECRET_ACCESS_KEY: testpass # same as ROOT_SECRET_KEY
